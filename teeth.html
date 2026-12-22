@@ -42,6 +42,8 @@ li{display:flex;justify-content:space-between;gap:12px;padding:11px 0;border-top
 li:first-child{border-top:0}
 li>div:first-child{min-width:0}
 li>div:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}
+.pin{letter-spacing:.2em;-webkit-text-security:disc}.pin.open{-webkit-text-security:none}
+.show{display:flex;align-items:center;gap:10px;min-height:44px;margin:0;font-size:16px;color:var(--ink)}.show input{width:22px;height:22px;accent-color:var(--act)}
 details summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:600}
 </style>
 </head>
@@ -52,9 +54,22 @@ details summary{min-height:44px;display:flex;align-items:center;cursor:pointer;f
 
 <section id="start">
   <h2>Подключи кошелёк</h2>
-  <p>Введи PIN на устройстве, потом нажми кнопку. При первом подключении телефон спросит код: он будет на экране устройства.</p>
+  <p>Первый раз: на плате выбери «На телефоне». Потом: введи PIN на плате. Затем нажми кнопку ниже.</p><p class="mut">Если телефон спросит код, он будет на экране платы.</p>
   <button class="main" id="connect">Подключить</button>
   <p class="err" id="startErr" role="alert"></p>
+</section>
+
+<section id="setup" hidden>
+  <h2>Придумай PIN</h2>
+  <p>От 8 до 16 цифр. Им ты будешь открывать кошелёк на самой плате.</p>
+  <form id="pinForm" autocomplete="off">
+    <label for="p1">PIN</label><input id="p1" class="pin" type="text" inputmode="numeric" maxlength="16" autocomplete="off">
+    <label for="p2">Ещё раз</label><input id="p2" class="pin" type="text" inputmode="numeric" maxlength="16" autocomplete="off">
+    <p><label class="show"><input id="pShow" type="checkbox"> Показать цифры</label></p>
+    <p class="note">Запиши PIN на бумаге. Восстановить его нельзя, а телефон его не сохраняет.</p>
+    <p class="err" id="pinErr" role="alert"></p>
+    <button class="main" id="pinGo">Создать кошелёк</button>
+  </form>
 </section>
 
 <div id="app" hidden>
@@ -191,7 +206,7 @@ function rpc(msg,ms=8000){
     return p};
   const r=chain.then(run);chain=r.catch(()=>{});return r}
 function lost(){rx=null;if(wait){clearTimeout(wait.t);wait.no(Error("Связь пропала: устройство заблокировалось или далеко"));wait=null}
-  $("app").hidden=true;$("lock").hidden=true;$("start").hidden=false;$("connect").disabled=false;say("startErr","Устройство отключено. Введи PIN и подключись снова.")}
+  $("app").hidden=true;$("setup").hidden=true;clearPin();$("lock").hidden=true;$("start").hidden=false;$("connect").disabled=false;say("startErr","Устройство отключено. Введи PIN и подключись снова.")}
 let me=null;
 async function connect(){
   say("startErr");
@@ -206,17 +221,45 @@ async function connect(){
     tx.addEventListener("characteristicvaluechanged",onNotify);await tx.startNotifications();
     let r,end=Date.now()+60000;   // ждём, пока введут код
     for(;;){try{r=await rpc(new Uint8Array([1]),4000);break}catch(e){if(!dev.gatt.connected||Date.now()>end)throw e;await sleep(1000)}}
-    const i=JSON.parse(new TextDecoder().decode(r.data)),pub=unhex(i.pub);
+    const i=JSON.parse(new TextDecoder().decode(r.data));
+    if(i.setup){say("startErr");clearPin();$("start").hidden=true;$("setup").hidden=false;return}
+    await openApp(i);
+  }catch(e){
+    const m=e.name==="NotFoundError"?"":(e.message||"Не вышло подключиться");
+    if(dev&&dev.gatt.connected)dev.gatt.disconnect();
+    rx=null;await sleep(300);say("startErr",m);$("connect").disabled=false}}
+async function openApp(i){
+    const pub=unhex(i.pub);
     const self={wc:0,hash:(await stateInit(pub).hash()).h};
     if(addrText(self,false)!==i.addr)throw Error("Адрес устройства не сошёлся с ключом. Не пользуйся им, перепрошей плату");
     me={pub,self,addr:i.addr};
     $("title").textContent=i.name;$("addr").textContent=i.addr;$("backup").hidden=i.backup;
     $("name").value=i.name;$("bright").value=i.bright;$("alock").value=$("alockV").textContent=i.alock;
-    say("startErr");$("start").hidden=true;$("app").hidden=false;$("lock").hidden=false;toForm();load();
-  }catch(e){
-    const m=e.name==="NotFoundError"?"":(e.message||"Не вышло подключиться");
-    if(dev&&dev.gatt.connected)dev.gatt.disconnect();
-    rx=null;await sleep(300);say("startErr",m);$("connect").disabled=false}}
+    say("startErr");$("start").hidden=$("setup").hidden=true;$("app").hidden=false;$("lock").hidden=false;toForm();load()}
+
+// ---------- первая настройка ----------
+function clearPin(){$("p1").value=$("p2").value="";$("pShow").checked=false;for(const x of["p1","p2"])$(x).classList.remove("open");say("pinErr")}
+$("pShow").onchange=()=>{for(const x of["p1","p2"])$(x).classList.toggle("open",$("pShow").checked)};
+function checkPin(a,b){
+  if(!/^\d{8,16}$/.test(a))throw Error("Нужно от 8 до 16 цифр");
+  if(a!==b)throw Error("PIN не совпали");
+  if(/^(\d{1,4})\1+$/.test(a)||"01234567890123456789".includes(a)||"98765432109876543210".includes(a))throw Error("Слишком простой PIN, такой подберут первым");
+  return a}
+$("pinForm").onsubmit=async e=>{
+  e.preventDefault();if($("pinGo").disabled)return;say("pinErr");let lockScr=null;
+  try{
+    const pin=checkPin($("p1").value,$("p2").value);
+    $("pinGo").disabled=true;$("pinGo").textContent="Подтверди на плате и жди…";
+    try{lockScr=await navigator.wakeLock.request("screen")}catch(x){}
+    const m=new Uint8Array(33+pin.length);m[0]=7;crypto.getRandomValues(m.subarray(1,33));m.set(enc.encode(pin),33);
+    const r=await rpc(m,600000);m.fill(0);
+    if(r.st===1)throw Error("Ты отменил создание на плате");
+    if(r.st!==0)throw Error("Плата не смогла создать кошелёк");
+    clearPin();
+    const i=await rpc(new Uint8Array([1]),15000);await openApp(JSON.parse(new TextDecoder().decode(i.data)));
+  }catch(x){say("pinErr",x.message)}
+  if(lockScr)lockScr.release().catch(()=>{});
+  $("pinGo").disabled=false;$("pinGo").textContent="Создать кошелёк"};
 
 // ---------- сеть TON ----------
 let netQ=Promise.resolve(),netAt=0;
