@@ -46,6 +46,10 @@ form .main{margin-top:14px}
 .w .t{display:flex;align-items:center;gap:8px;font-weight:600;overflow-wrap:anywhere}
 .tag{flex:none;border-radius:6px;padding:1px 7px;font-size:13px;font-weight:800;color:var(--low);background:var(--cold)}.tag.hot{background:var(--hot)}
 .bal{font-size:32px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.bal small{font-size:16px;font-weight:600;color:var(--mut)}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--low);border-radius:12px;padding:4px}
+.seg label{margin:0;min-height:44px;display:flex;align-items:center;justify-content:center;border-radius:9px;color:var(--ink);font-size:16px;font-weight:600;cursor:pointer;position:relative}
+.seg input{position:absolute;opacity:0;inset:0}.seg label:has(:checked){background:var(--moon);color:var(--on)}.seg label:has(:focus-visible){outline:3px solid var(--cold)}
+.usd{font-weight:600;margin-top:2px}
 .w.add{align-items:center;justify-content:center;border:2px dashed var(--line);background:none;font-weight:600;text-align:center}
 .w.add:only-child{flex-basis:100%}
 /* копия экрана устройства: те же две строки по 24 знака */
@@ -119,10 +123,11 @@ dialog::backdrop{background:#0b0719cc}
       <p class="note" id="backup" hidden>Сид не записан. Если плата сломается, деньги не вернуть. На плате открой этот кошелёк и выбери «Записать сид».</p>
     </section>
     <section id="sendBox">
-      <h2>Отправить TON</h2>
+      <h2>Отправить</h2>
       <form id="form">
+        <div class="seg" role="radiogroup" aria-label="Монета"><label><input type="radio" name="coin" id="cTon" checked>TON</label><label><input type="radio" name="coin" id="cUsdt">USDT</label></div>
         <label for="to">Адрес получателя</label><textarea id="to" rows="2" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
-        <label for="amt">Сумма, TON</label><input id="amt" type="text" inputmode="decimal" autocomplete="off">
+        <label for="amt">Сумма, <span id="unit">TON</span></label><input id="amt" type="text" inputmode="decimal" autocomplete="off">
         <label for="com">Комментарий (бирже он нужен обязательно)</label><input id="com" type="text" autocomplete="off">
         <p class="err" id="formErr" role="alert"></p>
         <button class="main" id="go">Продолжить</button>
@@ -213,19 +218,27 @@ function parseAddr(s){
   if(a[0]&0x80)throw Error("Это адрес тестовой сети");
   if(a[0]!==0x11&&a[0]!==0x51||a[1]!==0&&a[1]!==255)throw Error("Неизвестный вид адреса");
   return{wc:a[1]===255?-1:0,hash:a.slice(2,34),bounce:a[0]===0x11}}
-function toNano(s){
+function toNano(s,d=9){
   s=s.trim().replace(",",".");if(!/^\d{1,9}(\.\d{1,9})?$/.test(s))throw Error("Сумма должна быть числом, например 0.5");
-  const[a,b=""]=s.split(".");const v=BigInt(a)*1000000000n+BigInt(b.padEnd(9,"0"));if(!v)throw Error("Сумма должна быть больше нуля");return v}
-function fromNano(v){v=BigInt(v);const f=(v%1000000000n).toString().padStart(9,"0").replace(/0+$/,"");return v/1000000000n+(f?"."+f:"")}
+  const[a,b=""]=s.split(".");if(b.length>d)throw Error("У USDT не больше 6 знаков после точки");const v=BigInt(a)*10n**BigInt(d)+BigInt(b.padEnd(d,"0"));if(!v)throw Error("Сумма должна быть больше нуля");return v}
+function fromNano(v,d=9){v=BigInt(v);const o=10n**BigInt(d),f=(v%o).toString().padStart(d,"0").replace(/0+$/,"");return v/o+(f?"."+f:"")}
 function checkComment(s){
   if(!/^[\x20-\x7eА-Яа-яЁё]*$/.test(s))throw Error("В комментарии только русские и латинские буквы, цифры и знаки: другое экран не покажет");
   const b=enc.encode(s);if(b.length>120)throw Error("Комментарий длинный: до 120 латинских или 60 русских букв");return b}
 function stateInit(pub){
   const data=new Cell().bit(1).num(0,32).num(WALLET_ID,32).bytes(pub).bit(0);
   return new Cell().num(6,5).ref(parseBoc(unhex(W5_CODE))).ref(data)}
-function transferBody(t){ // без подписи
-  const m=new Cell().num(2,2).bit(t.bounce).num(0,3).addr(t.to).coins(t.amount).num(0,9).num(0,64).num(0,32).bit(0);
-  if(t.comment.length)m.bit(1).ref(new Cell().num(0,32).bytes(t.comment));else m.bit(0);
+// USDT: свой jetton-кошелёк считаем сами и сверяем с сетью
+const USDT_MASTER={wc:0,hash:unhex("b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe")};
+const USDT_CODE={hash:async()=>({h:unhex("89468f02c78e570802e39979c8516fc38df07ea76a48357e0536f2ba7b3ee37b"),d:0})};
+const USDT_GAS=60000000n;
+async function usdtWallet(owner){return{wc:0,hash:(await new Cell().num(6,5).ref(USDT_CODE).ref(new Cell().num(0,8).addr(owner).addr(USDT_MASTER)).hash()).h}}
+function transferBody(t){ // без подписи; для USDT нужны t.self и t.jw
+  const u=t.usdt,note=t.comment.length?new Cell().num(0,32).bytes(t.comment):null;
+  // int_msg_info: 0, ihr_disabled=1, bounce, bounced=0, пустой отправитель
+  const m=new Cell().num(1,2).bit(u?1:t.bounce).num(0,3).addr(u?t.jw:t.to).coins(u?USDT_GAS:t.amount).num(0,9).num(0,64).num(0,32).bit(0);
+  if(u){const j=new Cell().num(0x0f8a7ea5,32).num(0,64).coins(t.amount).addr(t.to).addr(t.self).bit(0).coins(1).bit(note?1:0);if(note)j.ref(note);m.bit(1).ref(j)}
+  else if(note)m.bit(1).ref(note);else m.bit(0);
   const act=new Cell().num(0x0ec3c86d,32).num(3,8).ref(new Cell()).ref(m);
   return new Cell().num(0x7369676e,32).num(WALLET_ID,32).num(t.until,32).num(t.seqno,32).bit(1).ref(act).bit(0)}
 function external(self,pub,seqno,body){
@@ -233,7 +246,7 @@ function external(self,pub,seqno,body){
   if(seqno===0)e.bit(1).bit(1).ref(stateInit(pub));else e.bit(0);
   return toBoc(e.bit(1).ref(body))}
 function signRequest(t){
-  const c=new Cell().num(2,8).num(t.seqno,32).num(t.until,32).num(t.amount,64).num(t.bounce?1:0,8).num(t.to.wc&255,8).bytes(t.to.hash).num(t.comment.length,8).bytes(t.comment);
+  const c=new Cell().num(t.usdt?12:2,8).num(t.seqno,32).num(t.until,32).num(t.amount,64).num(t.bounce?1:0,8).num(t.to.wc&255,8).bytes(t.to.hash).num(t.comment.length,8).bytes(t.comment);
   return c.body().slice(2)}
 // сид-фраза TON: 24 слова
 const WORDS="abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual adapt add addict address adjust admit adult advance advice aerobic affair afford afraid again age agent agree ahead aim air airport aisle alarm album alcohol alert alien all alley allow almost alone alpha already also alter always amateur amazing among amount amused analyst anchor ancient anger angle angry animal ankle announce annual another answer antenna antique anxiety any apart apology appear apple approve april arch arctic area arena argue arm armed armor army around arrange arrest arrive arrow art artefact artist artwork ask aspect assault asset assist assume asthma athlete atom attack attend attitude attract auction audit august aunt author auto autumn average avocado avoid awake aware away awesome awful awkward axis baby bachelor bacon badge bag balance balcony ball bamboo banana banner bar barely bargain barrel base basic basket battle beach bean beauty because become beef before begin behave behind believe below belt bench benefit best betray better between beyond bicycle bid bike bind biology bird birth bitter black blade blame blanket blast bleak bless blind blood blossom blouse blue blur blush board boat body boil bomb bone bonus book boost border boring borrow boss bottom bounce box boy bracket brain brand brass brave bread breeze brick bridge brief bright bring brisk broccoli broken bronze broom brother brown brush bubble buddy budget buffalo build bulb bulk bullet bundle bunker burden burger burst bus business busy butter buyer buzz cabbage cabin cable cactus cage cake call calm camera camp can canal cancel candy cannon canoe canvas canyon capable capital captain car carbon card cargo carpet carry cart case cash casino castle casual cat catalog catch category cattle caught cause caution cave ceiling celery cement census century cereal certain chair chalk champion change chaos chapter charge chase chat cheap check cheese chef cherry chest chicken chief child chimney choice choose chronic chuckle chunk churn cigar cinnamon circle citizen city civil claim clap clarify claw clay clean clerk clever click client cliff climb clinic clip clock clog close cloth cloud clown club clump cluster clutch coach coast coconut code coffee coil coin collect color column combine come comfort comic common company concert conduct confirm congress connect consider control convince cook cool copper copy coral core corn correct cost cotton couch country couple course cousin cover coyote crack cradle craft cram crane crash crater crawl crazy cream credit creek crew cricket crime crisp critic crop cross crouch crowd crucial cruel cruise crumble crunch crush cry crystal cube culture cup cupboard curious current curtain curve cushion custom cute cycle dad damage damp dance danger daring dash daughter dawn day deal debate debris decade december decide decline decorate decrease deer defense define defy degree delay deliver demand demise denial dentist deny depart depend deposit depth deputy derive describe desert design desk despair destroy detail detect develop device devote diagram dial diamond diary dice diesel diet differ digital dignity dilemma dinner dinosaur direct dirt disagree discover disease dish dismiss disorder display distance divert divide divorce dizzy doctor document dog doll dolphin domain donate donkey donor door dose double dove draft dragon drama drastic draw dream dress drift drill drink drip drive drop drum dry duck dumb dune during dust dutch duty dwarf dynamic eager eagle early earn earth easily east easy echo ecology economy edge edit educate effort egg eight either elbow elder electric elegant element elephant elevator elite else embark embody embrace emerge emotion employ empower empty enable enact end endless endorse enemy energy enforce engage engine enhance enjoy enlist enough enrich enroll ensure enter entire entry envelope episode equal equip era erase erode erosion error erupt escape essay essence estate eternal ethics evidence evil evoke evolve exact example excess exchange excite exclude excuse execute exercise exhaust exhibit exile exist exit exotic expand expect expire explain expose express extend extra eye eyebrow fabric face faculty fade faint faith fall false fame family famous fan fancy fantasy farm fashion fat fatal father fatigue fault favorite feature february federal fee feed feel female fence festival fetch fever few fiber fiction field figure file film filter final find fine finger finish fire firm first fiscal fish fit fitness fix flag flame flash flat flavor flee flight flip float flock floor flower fluid flush fly foam focus fog foil fold follow food foot force forest forget fork fortune forum forward fossil foster found fox fragile frame frequent fresh friend fringe frog front frost frown frozen fruit fuel fun funny furnace fury future gadget gain galaxy gallery game gap garage garbage garden garlic garment gas gasp gate gather gauge gaze general genius genre gentle genuine gesture ghost giant gift giggle ginger giraffe girl give glad glance glare glass glide glimpse globe gloom glory glove glow glue goat goddess gold good goose gorilla gospel gossip govern gown grab grace grain grant grape grass gravity great green grid grief grit grocery group grow grunt guard guess guide guilt guitar gun gym habit hair half hammer hamster hand happy harbor hard harsh harvest hat have hawk hazard head health heart heavy hedgehog height hello helmet help hen hero hidden high hill hint hip hire history hobby hockey hold hole holiday hollow home honey hood hope horn horror horse hospital host hotel hour hover hub huge human humble humor hundred hungry hunt hurdle hurry hurt husband hybrid ice icon idea identify idle ignore ill illegal illness image imitate immense immune impact impose improve impulse inch include income increase index indicate indoor industry infant inflict inform inhale inherit initial inject injury inmate inner innocent input inquiry insane insect inside inspire install intact interest into invest invite involve iron island isolate issue item ivory jacket jaguar jar jazz jealous jeans jelly jewel job join joke journey joy judge juice jump jungle junior junk just kangaroo keen keep ketchup key kick kid kidney kind kingdom kiss kit kitchen kite kitten kiwi knee knife knock know lab label labor ladder lady lake lamp language laptop large later latin laugh laundry lava law lawn lawsuit layer lazy leader leaf learn leave lecture left leg legal legend leisure lemon lend length lens leopard lesson letter level liar liberty library license life lift light like limb limit link lion liquid list little live lizard load loan lobster local lock logic lonely long loop lottery loud lounge love loyal lucky luggage lumber lunar lunch luxury lyrics machine mad magic magnet maid mail main major make mammal man manage mandate mango mansion manual maple marble march margin marine market marriage mask mass master match material math matrix matter maximum maze meadow mean measure meat mechanic medal media melody melt member memory mention menu mercy merge merit merry mesh message metal method middle midnight milk million mimic mind minimum minor minute miracle mirror misery miss mistake mix mixed mixture mobile model modify mom moment monitor monkey monster month moon moral more morning mosquito mother motion motor mountain mouse move movie much muffin mule multiply muscle museum mushroom music must mutual myself mystery myth naive name napkin narrow nasty nation nature near neck need negative neglect neither nephew nerve nest net network neutral never news next nice night noble noise nominee noodle normal north nose notable note nothing notice novel now nuclear number nurse nut oak obey object oblige obscure observe obtain obvious occur ocean october odor off offer office often oil okay old olive olympic omit once one onion online only open opera opinion oppose option orange orbit orchard order ordinary organ orient original orphan ostrich other outdoor outer output outside oval oven over own owner oxygen oyster ozone pact paddle page pair palace palm panda panel panic panther paper parade parent park parrot party pass patch path patient patrol pattern pause pave payment peace peanut pear peasant pelican pen penalty pencil people pepper perfect permit person pet phone photo phrase physical piano picnic picture piece pig pigeon pill pilot pink pioneer pipe pistol pitch pizza place planet plastic plate play please pledge pluck plug plunge poem poet point polar pole police pond pony pool popular portion position possible post potato pottery poverty powder power practice praise predict prefer prepare present pretty prevent price pride primary print priority prison private prize problem process produce profit program project promote proof property prosper protect proud provide public pudding pull pulp pulse pumpkin punch pupil puppy purchase purity purpose purse push put puzzle pyramid quality quantum quarter question quick quit quiz quote rabbit raccoon race rack radar radio rail rain raise rally ramp ranch random range rapid rare rate rather raven raw razor ready real reason rebel rebuild recall receive recipe record recycle reduce reflect reform refuse region regret regular reject relax release relief rely remain remember remind remove render renew rent reopen repair repeat replace report require rescue resemble resist resource response result retire retreat return reunion reveal review reward rhythm rib ribbon rice rich ride ridge rifle right rigid ring riot ripple risk ritual rival river road roast robot robust rocket romance roof rookie room rose rotate rough round route royal rubber rude rug rule run runway rural sad saddle sadness safe sail salad salmon salon salt salute same sample sand satisfy satoshi sauce sausage save say scale scan scare scatter scene scheme school science scissors scorpion scout scrap screen script scrub sea search season seat second secret section security seed seek segment select sell seminar senior sense sentence series service session settle setup seven shadow shaft shallow share shed shell sheriff shield shift shine ship shiver shock shoe shoot shop short shoulder shove shrimp shrug shuffle shy sibling sick side siege sight sign silent silk silly silver similar simple since sing siren sister situate six size skate sketch ski skill skin skirt skull slab slam sleep slender slice slide slight slim slogan slot slow slush small smart smile smoke smooth snack snake snap sniff snow soap soccer social sock soda soft solar soldier solid solution solve someone song soon sorry sort soul sound soup source south space spare spatial spawn speak special speed spell spend sphere spice spider spike spin spirit split spoil sponsor spoon sport spot spray spread spring spy square squeeze squirrel stable stadium staff stage stairs stamp stand start state stay steak steel stem step stereo stick still sting stock stomach stone stool story stove strategy street strike strong struggle student stuff stumble style subject submit subway success such sudden suffer sugar suggest suit summer sun sunny sunset super supply supreme sure surface surge surprise surround survey suspect sustain swallow swamp swap swarm swear sweet swift swim swing switch sword symbol symptom syrup system table tackle tag tail talent talk tank tape target task taste tattoo taxi teach team tell ten tenant tennis tent term test text thank that theme then theory there they thing this thought three thrive throw thumb thunder ticket tide tiger tilt timber time tiny tip tired tissue title toast tobacco today toddler toe together toilet token tomato tomorrow tone tongue tonight tool tooth top topic topple torch tornado tortoise toss total tourist toward tower town toy track trade traffic tragic train transfer trap trash travel tray treat tree trend trial tribe trick trigger trim trip trophy trouble truck true truly trumpet trust truth try tube tuition tumble tuna tunnel turkey turn turtle twelve twenty twice twin twist two type typical ugly umbrella unable unaware uncle uncover under undo unfair unfold unhappy uniform unique unit universe unknown unlock until unusual unveil update upgrade uphold upon upper upset urban urge usage use used useful useless usual utility vacant vacuum vague valid valley valve van vanish vapor various vast vault vehicle velvet vendor venture venue verb verify version very vessel veteran viable vibrant vicious victory video view village vintage violin virtual virus visa visit visual vital vivid vocal voice void volcano volume vote voyage wage wagon wait walk wall walnut want warfare warm warrior wash wasp waste water wave way wealth weapon wear weasel weather web wedding weekend weird welcome west wet whale what wheat wheel when where whip whisper wide width wife wild will win window wine wing wink winner winter wire wisdom wise wish witness wolf woman wonder wood wool word work world worry worth wrap wreck wrestle wrist write wrong yard year yellow you young youth zebra zero zone zoo".split(" ");
@@ -294,9 +307,9 @@ async function connect(){
     tx.addEventListener("characteristicvaluechanged",onNotify);await tx.startNotifications();
     let i;const end=Date.now()+60000;   // ждём, пока введут код
     for(;;){try{i=await getInfo(4000);break}catch(e){if(!dev.gatt.connected||Date.now()>end)throw e;await sleep(1000)}}
+    if(i.fw!=="2.2")throw Error("На плате другая версия прошивки. Залей Midnighs 2.2");
     if(i.setup){say("startErr");clearPin();$("start").hidden=true;$("setup").hidden=false;return}
     if(i.locked){showLocked(i.wait);return}
-    if(!i.w)throw Error("На плате старая прошивка. Залей Midnighs 2.1");
     await openApp(i);
   }catch(e){
     const m=e.name==="NotFoundError"?"":(e.message||"Не вышло подключиться");
@@ -306,7 +319,7 @@ async function openApp(i,want){
   const was=new Map(wallets.map(w=>[w.addr,w]));wallets=[];
   for(const x of i.w){const pub=unhex(x.p),self={wc:0,hash:(await stateInit(pub).hash()).h},addr=addrText(self,false);
     if(!addr.endsWith(x.a))throw Error("Адрес на плате не сошёлся с ключом. Не пользуйся ей, перепрошей");
-    const o=was.get(addr);wallets.push({i:x.i,name:x.n,hot:!!x.h,backup:!!x.b,pub,self,addr,bal:o?o.bal:null,hist:o?o.hist:null})}
+    const o=was.get(addr);wallets.push({i:x.i,name:x.n,hot:!!x.h,backup:!!x.b,pub,self,addr,jw:await usdtWallet(self),bal:o?o.bal:null,usd:o?o.usd:null,hist:o?o.hist:null})}
   $("bright").value=i.bright;$("alock").value=$("alockV").textContent=i.alock;
   say("startErr");$("start").hidden=$("setup").hidden=$("unlock").hidden=true;$("app").hidden=$("bar").hidden=false;
   if(want!=null)sel=want;if(!cur())sel=wallets.length?wallets[0].i:-1;
@@ -356,7 +369,7 @@ $("unForm").onsubmit=async e=>{
 function draw(){
   const L=$("list"),pos=L.scrollLeft;L.textContent="";
   for(const w of wallets){const b=el("button","w"),t=el("div","t"),v=el("div","bal",w.bal==null?"…":fromNano(w.bal)+" ");b.id="w"+w.i;b.setAttribute("aria-pressed",w.i===sel);
-    t.append(el("span","tag"+(w.hot?" hot":""),w.hot?"HW":"CW"),el("span","",w.name));if(w.bal!=null)v.append(el("small","","TON"));
+    t.append(el("span","tag"+(w.hot?" hot":""),w.hot?"HW":"CW"),el("span","",w.name));if(w.bal!=null)v.append(el("small","","TON"));v.append(el("div","usd mut",w.usd==null?"… USDT":fromNano(w.usd,6)+" USDT"));
     b.append(t,v,el("div","mono mut",w.addr.slice(0,6)+"…"+w.addr.slice(-6)));b.onclick=()=>pick(w.i);L.append(b)}
   if(wallets.length<8){const a=el("button","w add",wallets.length?"+ Добавить кошелёк":"+ Добавить первый кошелёк");a.id="addW";a.onclick=openAdd;L.append(a)}
   L.scrollLeft=pos}
@@ -366,11 +379,31 @@ function pick(i){
   $("kind").textContent=w.hot?"HW, горячий: сид пришёл с телефона, держи здесь мелочь":"CW, холодный: ключ создан на плате и её не покидал";
   $("addr").textContent=w.addr;$("backup").hidden=w.backup;$("name").value=w.name;say("nameMsg");toForm();history_(w);if(!w.hist&&w.bal!=null)loadOne(w).then(()=>say("top"),e=>say("top",e.message))}
 async function loadOne(w){
-  const r=await info(w.addr);w.bal=BigInt(r.balance)<0n?0n:BigInt(r.balance);if(wallets.includes(w))draw();
-  if(w.i===sel||w.hist){w.hist=await api("getTransactions?limit=15&address="+encodeURIComponent(w.addr));if(w.i===sel)history_(w)}}
+  const now=f=>{urgent=w.i===sel;const p=f();urgent=false;return p};   // открытый кошелёк грузим вне очереди
+  const r=await now(()=>info(w.addr));w.bal=BigInt(r.balance)<0n?0n:BigInt(r.balance);if(wallets.includes(w))draw();
+  w.usd=await now(()=>usdtBalance(w));if(wallets.includes(w))draw();
+  if(w.i===sel||w.hist){w.hist=await loadHist(w);if(w.i===sel)history_(w)}}
+async function usdtBalance(w){   // кошелька USDT в сети ещё нет = ноль
+  const r=await api("runGetMethod",{address:addrText(w.jw,true),method:"get_wallet_data",stack:[]});
+  return r.exit_code===0&&r.stack.length?BigInt(r.stack[0][1]):0n}
+const norm=a=>{try{return addrText(parseAddr(a),false)}catch(e){return a||""}};
+const soon=(w,p)=>{urgent=w.i===sel;const q=api(p);urgent=false;return q};
+async function loadHist(w){
+  const jw=addrText(w.jw,false),out=[],list=await soon(w,"getTransactions?limit=20&address="+encodeURIComponent(w.addr));
+  const add=(at,inc,who,sum,com)=>out.push({at,inc,who:norm(who),sum,com:(com||"").slice(0,120)});
+  for(const t of list){   // служебные сообщения USDT-кошелька прячем: сам перевод покажем ниже
+    for(const o of t.out_msgs||[])if(norm(o.destination)!==jw)add(t.utime,false,o.destination,fromNano(o.value||0)+" TON",o.message);
+    const m=t.in_msg;if(m&&m.source&&m.value!=="0"&&norm(m.source)!==jw&&!(BigInt(m.value)<2n))add(t.utime,true,m.source,fromNano(m.value)+" TON",m.msg_data&&m.msg_data["@type"]==="msg.dataText"?m.message:"")}
+  try{
+    const j=await soon(w,"/api/v3/jetton/transfers?limit=15&sort=desc&jetton_master="+encodeURIComponent(addrText(USDT_MASTER,true))+"&owner_address="+encodeURIComponent(w.addr));
+    for(const x of j.jetton_transfers||[]){if(x.transaction_aborted)continue;const inc=norm(x.destination)===w.addr,p=x.decoded_forward_payload;
+      add(x.transaction_now,inc,inc?x.source:x.destination,fromNano(x.amount,6)+" USDT",p&&typeof p.comment==="string"?p.comment:"")}
+    w.usdErr=false}catch(e){w.usdErr=true}
+  return out.sort((a,b)=>b.at-a.at).slice(0,20)}
+let gen=0;
 async function loadAll(){
-  const c=cur();if(!c)return;
-  try{await loadOne(c);for(const w of wallets)if(w!==c)await loadOne(w);say("top")}catch(e){say("top",e.message)}}
+  const c=cur(),my=++gen;if(!c)return;
+  try{await loadOne(c);for(const w of [...wallets])if(w!==c&&my===gen&&w.bal==null)await loadOne(w);say("top")}catch(e){say("top",e.message)}}
 let adding=false;
 function openAdd(){say("addErr");$("words").value="";$("kc").checked=true;$("impBox").hidden=true;
   let n=1;while(wallets.some(w=>w.name==="Кошелёк "+n))n++;$("nn").value="Кошелёк "+n;$("dlg").showModal()}
@@ -392,14 +425,16 @@ $("addForm").onsubmit=async e=>{
   adding=false;$("addGo").disabled=$("addNo").disabled=false;$("addGo").textContent="Добавить"};
 
 // ---------- сеть TON ----------
-let netQ=Promise.resolve(),netAt=0;
+let netJobs=[],netOn=false,netAt=0,urgent=false;   // срочные запросы (перевод, открытый кошелёк) идут первыми
+async function pump(){if(netOn)return;netOn=true;while(netJobs.length){const f=netJobs.shift();await f()}netOn=false}
 function api(path,body){ // без ключа toncenter пускает примерно 1 запрос в секунду
   const run=async()=>{for(let i=0;;i++){
     const d=netAt+1200-Date.now();if(d>0)await sleep(d);netAt=Date.now();
-    let r,j;try{r=await fetch("https://toncenter.com/api/v2/"+path,body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{});j=await r.json()}catch(e){if(i<2)continue;throw Error("Сеть TON не отвечает. Проверь интернет")}
+    let r,j;try{r=await fetch("https://toncenter.com"+(path[0]==="/"?path:"/api/v2/"+path),body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{});j=await r.json()}catch(e){if(i<2)continue;throw Error("Сеть TON не отвечает. Проверь интернет")}
     if(r.status===429&&i<4)continue;
+    if(path[0]==="/"){if(!r.ok)throw Error("Ошибка сети TON: "+r.status);return j}
     if(!j.ok)throw Error("Ошибка сети TON: "+(j.error||j.result||r.status));return j.result}};
-  const p=netQ.then(run);netQ=p.catch(()=>{});return p}
+  return new Promise((ok,no)=>{const f=()=>run().then(ok,no);f.hot=urgent;const k=urgent?netJobs.findIndex(x=>!x.hot):-1;k<0?netJobs.push(f):netJobs.splice(k,0,f);pump()})}
 const info=a=>api("getAddressInformation?address="+encodeURIComponent(a));
 async function getSeqno(w,st){
   if(st!=="active")return 0;
@@ -410,25 +445,28 @@ function history_(w){
   if(!w.hist){ul.append(el("li","mut","Загружаю…"));return}
   const sh=a=>a?a.slice(0,6)+"…"+a.slice(-6):"";
   const add=(who,when,sum,com)=>{const li=el("li"),a=el("div"),d=el("div","mut",when+(com?", "+com:""));d.style.overflowWrap="anywhere";a.append(el("div","mono",who),d);li.append(a,el("div","",sum));ul.append(li)};
-  for(const t of w.hist){const when=new Date(t.utime*1000).toLocaleString("ru",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
-    for(const o of t.out_msgs||[])add("Кому "+sh(o.destination),when,"−"+fromNano(o.value||0),(o.message||"").slice(0,120));
-    if(t.in_msg&&t.in_msg.source&&t.in_msg.value!=="0")add("От "+sh(t.in_msg.source),when,"+"+fromNano(t.in_msg.value),(t.in_msg.message||"").slice(0,120))}
+  for(const t of w.hist)add((t.inc?"От ":"Кому ")+sh(t.who),new Date(t.at*1000).toLocaleString("ru",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}),(t.inc?"+":"−")+t.sum,t.com);
+  if(w.usdErr)ul.append(el("li","mut","Переводы USDT сейчас не загрузились"));
   if(!ul.children.length)ul.append(el("li","mut","Операций пока нет"))}
 
 // ---------- отправка ----------
 let draft=null,busy=false;
 function toForm(){$("check").hidden=true;$("sendBox").hidden=false;draft=null;say("formErr")}
+const now=(f,...a)=>{urgent=true;const p=f(...a);urgent=false;return p};
 $("form").onsubmit=async e=>{
   e.preventDefault();if(busy)return;say("formErr");busy=true;$("go").disabled=true;$("go").textContent="Проверяю…";
   try{
-    const w=cur(),to=parseAddr($("to").value),amount=toNano($("amt").value),comment=checkComment($("com").value);
-    const mine=await info(w.addr),bal=BigInt(mine.balance);
-    if(amount+10000000n>bal)throw Error("Не хватает: на балансе "+fromNano(bal<0n?0n:bal)+" TON, и ещё нужно около 0.01 на комиссию");
-    const seqno=await getSeqno(w,mine.state);
+    const w=cur(),to=parseAddr($("to").value),usdt=$("cUsdt").checked,amount=toNano($("amt").value,usdt?6:9),comment=checkComment($("com").value);
+    const mine=await now(info,w.addr),bal=BigInt(mine.balance);
+    if(usdt){
+      const have=await now(usdtBalance,w);w.usd=have;if(amount>have)throw Error("Не хватает: на балансе "+fromNano(have,6)+" USDT");
+      if(bal<70000000n)throw Error("Для перевода USDT нужно 0.07 TON на комиссию, а есть "+fromNano(bal<0n?0n:bal)+". Лишнее потом вернётся")
+    }else if(amount+10000000n>bal)throw Error("Не хватает: на балансе "+fromNano(bal<0n?0n:bal)+" TON, и ещё нужно около 0.01 на комиссию");
+    const seqno=await now(getSeqno,w,mine.state);
     let bounce=to.bounce,note="";
-    if(bounce){const r=await info(addrText(to,true));if(r.state!=="active"){bounce=false;note="Этот кошелёк ещё не активирован, поэтому адрес показан в виде UQ. Начало и конец отличаются от введённого, середина та же."}}
-    draft={w,to,amount,comment,seqno,bounce};
-    const a=addrText(to,bounce);$("cFrom").textContent=(w.hot?"HW ":"CW ")+w.name;$("cAmt").textContent=fromNano(amount)+" TON";$("cA1").textContent=a.slice(0,24);$("cA2").textContent=a.slice(24);
+    if(bounce&&!usdt){const r=await now(info,addrText(to,true));if(r.state!=="active"){bounce=false;note="Этот кошелёк ещё не активирован, поэтому адрес показан в виде UQ. Начало и конец отличаются от введённого, середина та же."}}
+    draft={w,to,amount,comment,seqno,bounce,usdt,self:w.self,jw:w.jw};
+    const a=addrText(to,bounce);$("cFrom").textContent=(w.hot?"HW ":"CW ")+w.name;$("cAmt").textContent=usdt?fromNano(amount,6)+" USDT":fromNano(amount)+" TON";if(usdt)note="Вместе с USDT уйдёт 0.06 TON на комиссию, лишнее сеть вернёт.";$("cA1").textContent=a.slice(0,24);$("cA2").textContent=a.slice(24);
     $("cCom").textContent=$("com").value;$("cComBox").hidden=!comment.length;$("cNote").textContent=note;$("cNote").hidden=!note;
     say("checkErr");$("checkTitle").textContent="Сверь с экраном платы";$("checkText").textContent="На плате должно быть ровно это. Адрес сверяй с тем, что дал получатель.";
     $("ask").hidden=false;$("ask").disabled=false;$("ask").textContent="Отправить на плату";$("back").disabled=false;$("back").textContent="Назад";
@@ -439,19 +477,22 @@ $("back").onclick=()=>{if(!busy)toForm()};
 $("ask").onclick=async()=>{
   if(busy||!draft)return;busy=true;say("checkErr");$("ask").disabled=$("back").disabled=true;$("ask").textContent="Жду подтверждения…";
   try{
-    const t={...draft,until:Math.floor(Date.now()/1000)+600},w=t.w,q=signRequest(t);
-    const r=must(await rpc(new Uint8Array([2,w.i,...q.slice(1)]),590000));
+    const t={...draft,until:Math.floor(Date.now()/1000)+300},w=t.w,q=signRequest(t);
+    const r=must(await rpc(new Uint8Array([q[0],w.i,...q.slice(1)]),290000));
     if(r.data.length!==64)throw Error("Плата не приняла этот перевод");
     $("ask").textContent="Отправляю в сеть…";
-    await api("sendBoc",{boc:b64(external(w.self,w.pub,t.seqno,transferBody(t).bytes(r.data)))});
+    await now(api,"sendBoc",{boc:b64(external(w.self,w.pub,t.seqno,transferBody(t).bytes(r.data)))});
     $("ask").hidden=true;$("checkTitle").textContent="Отправлено, жду сеть";$("checkText").textContent="Обычно это до минуты. Не отправляй второй раз.";
-    let ok=false;for(let i=0;i<30&&!ok;i++){await sleep(2500);try{const m=await info(w.addr);ok=await getSeqno(w,m.state)>t.seqno}catch(e){}}
-    $("checkTitle").textContent=ok?"Перевод прошёл":"Сеть пока молчит";$("checkText").textContent=ok?"Он появится в истории ниже.":"Перевод ещё может пройти в течение 10 минут. Проверь историю, прежде чем повторять.";
-    if(ok)$("form").reset();draft=null;loadOne(w).catch(e=>say("top",e.message));
+    let ok=false;for(let i=0;i<30&&!ok;i++){await sleep(2500);try{const m=await now(info,w.addr);ok=await now(getSeqno,w,m.state)>t.seqno}catch(e){}}
+    let sent=ok;if(ok)try{const l=await now(api,"getTransactions?limit=5&address="+encodeURIComponent(w.addr)),x=l.find(x=>x.in_msg&&!x.in_msg.source);if(x)sent=x.out_msgs.length>0}catch(e){}
+    $("checkTitle").textContent=!ok?"Сеть пока молчит":sent?"Перевод отправлен":"Сеть не выполнила перевод";
+    $("checkText").textContent=!ok?"Перевод ещё может пройти в течение 5 минут. Проверь историю, прежде чем повторять.":sent?(t.usdt?"USDT дойдут примерно за полминуты.":"Он появится в истории ниже."):"Деньги остались на кошельке, ушла только комиссия. Проверь баланс.";
+    if(ok){$("form").reset();$("unit").textContent="TON"}draft=null;loadOne(w).catch(e=>say("top",e.message));
   }catch(x){say("checkErr",x.message);$("ask").textContent="Попробовать ещё раз";$("ask").disabled=!draft}
   $("back").disabled=false;if(!draft)$("back").textContent="Готово";busy=false};
 
 // ---------- плата ----------
+for(const k of["cTon","cUsdt"])$(k).onchange=()=>$("unit").textContent=$("cUsdt").checked?"USDT":"TON";
 $("connect").onclick=connect;$("refresh").onclick=()=>loadOne(cur()).then(()=>say("top"),e=>say("top",e.message));
 $("copy").onclick=async()=>{try{await navigator.clipboard.writeText(cur().addr);$("copy").textContent="Скопировано"}catch(e){$("copy").textContent="Не вышло"}setTimeout(()=>$("copy").textContent="Скопировать",1500)};
 $("show").onclick=()=>rpc(new Uint8Array([6,sel])).then(()=>say("top"),e=>say("top",e.message));
