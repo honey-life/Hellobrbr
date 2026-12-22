@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://toncenter.com; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#dfe5e1">
+<title>Signer</title>
+<style>
+:root{--bg:#dfe5e1;--card:#f3f6f3;--ink:#16211d;--mut:#55645d;--line:#c3cdc7;--act:#0b5d4a;--on:#fff;--bad:#a3271b;--warn:#f0dca6;--warnink:#4a3700}
+@media (prefers-color-scheme:dark){:root{--bg:#121a17;--card:#1c2622;--ink:#e6eeea;--mut:#9db0a7;--line:#33413b;--act:#6fd3b4;--on:#08231b;--bad:#ff9a8c;--warn:#4a3b12;--warnink:#f5e3b3}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:480px;margin:0 auto;padding:16px 16px 48px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
+h1{font-size:20px;margin:0;overflow-wrap:anywhere}
+h2{font-size:17px;margin:0 0 12px}
+section{background:var(--card);border-radius:14px;padding:16px;margin-top:14px}
+button,input,textarea{font:inherit;color:inherit}
+button{min-height:48px;border-radius:10px;border:1px solid var(--line);background:transparent;padding:0 16px;cursor:pointer}
+button.main{background:var(--act);color:var(--on);border-color:var(--act);font-weight:600;width:100%}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--act);outline-offset:2px}
+label{display:block;font-size:14px;color:var(--mut);margin:14px 0 5px}
+input[type=text],textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px;min-height:48px}
+textarea{resize:vertical;overflow-wrap:anywhere}
+input[type=range]{width:100%;height:32px;accent-color:var(--act)}
+.bal{font-size:36px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:14px;overflow-wrap:anywhere}
+.mut{color:var(--mut);font-size:14px}
+.row{display:flex;gap:10px;margin-top:12px}.row button{flex:1}
+.note{background:var(--warn);color:var(--warnink);border-radius:10px;padding:12px;margin-top:14px;font-size:15px}
+.err{color:var(--bad);margin:10px 0 0}
+/* копия экрана устройства: те же две строки по 24 знака */
+.oled{background:#05090b;color:#bff3ff;border-radius:8px;padding:14px 12px;margin:12px 0;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:min(3.9vw,17px);line-height:1.5}
+.oled p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.oled p+p{margin-top:10px}
+.oled b{font-size:1.5em}
+ul{list-style:none;margin:0;padding:0}
+li{display:flex;justify-content:space-between;gap:12px;padding:11px 0;border-top:1px solid var(--line)}
+li:first-child{border-top:0}
+li>div:first-child{min-width:0}
+li>div:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}
+details summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:600}
+</style>
+</head>
+<body>
+<main>
+<header><h1 id="title">Signer</h1><button id="lock" hidden>Заблокировать</button></header>
+<p id="top" class="note" role="status" hidden></p>
+
+<section id="start">
+  <h2>Подключи кошелёк</h2>
+  <p>Введи PIN на устройстве, потом нажми кнопку. При первом подключении телефон спросит код: он будет на экране устройства.</p>
+  <button class="main" id="connect">Подключить</button>
+  <p class="err" id="startErr" role="alert"></p>
+</section>
+
+<div id="app" hidden>
+  <section>
+    <div class="mut">Баланс</div>
+    <div class="bal" id="bal">…</div>
+    <p class="mono" id="addr"></p>
+    <div class="row"><button id="copy">Скопировать</button><button id="show">Сверить на экране</button></div>
+    <p class="note" id="backup" hidden>Сид ещё не записан. Если плата сломается, деньги не вернуть. На устройстве: «Показать сид».</p>
+  </section>
+
+  <section id="sendBox">
+    <h2>Отправить TON</h2>
+    <form id="form">
+      <label for="to">Адрес получателя</label><textarea id="to" rows="2" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      <label for="amt">Сумма, TON</label><input id="amt" type="text" inputmode="decimal" autocomplete="off">
+      <label for="com">Комментарий (для биржи обязателен)</label><input id="com" type="text" autocomplete="off">
+      <p class="err" id="formErr" role="alert"></p>
+      <button class="main" id="go">Продолжить</button>
+    </form>
+  </section>
+
+  <section id="check" hidden>
+    <h2 id="checkTitle">Сверь с экраном устройства</h2>
+    <p class="mut" id="checkText"></p>
+    <div class="oled"><p>Отправить<br><b id="cAmt"></b></p><p>Кому<br><span id="cA1"></span><br><span id="cA2"></span></p><p id="cComBox">Комментарий<br><span id="cCom"></span></p></div>
+    <p id="cNote" class="note" hidden></p>
+    <p class="err" id="checkErr" role="alert"></p>
+    <button class="main" id="ask">Отправить на устройство</button>
+    <div class="row"><button id="back">Назад</button></div>
+  </section>
+
+  <section><h2>История</h2><ul id="hist"><li class="mut">Загружаю…</li></ul><div class="row"><button id="refresh">Обновить</button></div></section>
+
+  <section><details><summary>Устройство</summary>
+    <label for="name">Название (до 16 букв)</label><input id="name" type="text" maxlength="16">
+    <label for="bright">Яркость экрана</label><input id="bright" type="range" min="1" max="255">
+    <label for="alock">Блокировать через <span id="alockV"></span> мин</label><input id="alock" type="range" min="1" max="30">
+    <div class="row"><button class="main" id="save">Сохранить</button></div>
+    <p class="mut" id="saveMsg" role="status"></p>
+  </details></section>
+</div>
+</main>
+<script>
+"use strict";
+/*TON-BEGIN*/
+const WALLET_ID=0x7FFFFF11;
+const W5_CODE="b5ee9c7241021401000281000114ff00f4a413f4bcf2c80b01020120020d020148030402dcd020d749c120915b8f6320d70b1f2082106578746ebd21821073696e74bdb0925f03e082106578746eba8eb48020d72101d074d721fa4030fa44f828fa443058bd915be0ed44d0810141d721f4058307f40e6fa1319130e18040d721707fdb3ce03120d749810280b99130e070e2100f020120050c020120060902016e07080019adce76a2684020eb90eb85ffc00019af1df6a2684010eb90eb858fc00201480a0b0017b325fb51341c75c875c2c7e00011b262fb513435c280200019be5f0f6a2684080a0eb90fa02c0102f20e011e20d70b1f82107369676ebaf2e08a7f0f01e68ef0eda2edfb218308d722028308d723208020d721d31fd31fd31fed44d0d200d31f20d31fd3ffd70a000af90140ccf9109a28945f0adb31e1f2c087df02b35007b0f2d0845125baf2e0855036baf2e086f823bbf2d0882292f800de01a47fc8ca00cb1f01cf16c9ed542092f80fde70db3cd81003f6eda2edfb02f404216e926c218e4c0221d73930709421c700b38e2d01d72820761e436c20d749c008f2e09320d74ac002f2e09320d71d06c712c2005230b0f2d089d74cd7393001a4e86c128407bbf2e093d74ac000f2e093ed55e2d20001c000915be0ebd72c08142091709601d72c081c12e25210b1e30f20d74a111213009601fa4001fa44f828fa443058baf2e091ed44d0810141d718f405049d7fc8ca0040048307f453f2e08b8e14038307f45bf2e08c22d70a00216e01b3b0f2d090e2c85003cf1612f400c9ed54007230d72c08248e2d21f2e092d200ed44d0d2005113baf2d08f54503091319c01810140d721d70a00f2e08ee2c8ca0058cf16c9ed5493f2c08de20010935bdb31e1d74cd0b4d6c35e";
+const unhex=h=>Uint8Array.from(h.match(/../g)||[],x=>parseInt(x,16));
+const enc=new TextEncoder();
+class Cell{
+  constructor(){this.b=[];this.r=[]}
+  bit(v){this.b.push(v?1:0);return this}
+  num(v,n){v=BigInt(v);for(let i=n-1;i>=0;i--)this.b.push(Number((v>>BigInt(i))&1n));return this}
+  bytes(a){for(const x of a)this.num(x,8);return this}
+  coins(v){v=BigInt(v);let n=0;for(let t=v;t;t>>=8n)n++;return this.num(n,4).num(v,n*8)}
+  addr(a){return this.num(4,3).num(a.wc&255,8).bytes(a.hash)}
+  ref(c){this.r.push(c);return this}
+  body(){ // d1 d2 + данные
+    const n=this.b.length,b=this.b.slice();if(n%8){b.push(1);while(b.length%8)b.push(0)}
+    const o=new Uint8Array(2+b.length/8);o[0]=this.r.length;o[1]=(n>>3)+((n+7)>>3);
+    b.forEach((v,i)=>{if(v)o[2+(i>>3)]|=128>>(i&7)});return o}
+  async hash(){
+    const k=[];for(const c of this.r)k.push(await c.hash());
+    const m=[...this.body()];for(const x of k)m.push(x.d>>8,x.d&255);for(const x of k)m.push(...x.h);
+    return{h:new Uint8Array(await crypto.subtle.digest("SHA-256",new Uint8Array(m))),d:k.length?1+Math.max(...k.map(x=>x.d)):0}}
+}
+function parseBoc(a){ // только для встроенного кода кошелька: 1 байт на ссылку, 2 на смещение
+  const n=a[6];let p=12;const c=[],refs=[];
+  for(let i=0;i<n;i++){const d1=a[p],d2=a[p+1],l=(d2+1)>>1;p+=2;const x=new Cell();x.bytes(a.subarray(p,p+l));p+=l;
+    if(d2&1){while(!x.b.pop());}
+    refs.push([...a.subarray(p,p+(d1&7))]);p+=d1&7;c.push(x)}
+  c.forEach((x,i)=>refs[i].forEach(j=>x.ref(c[j])));return c[0]}
+function toBoc(root){
+  const order=[],seen=new Set();
+  (function go(c){if(seen.has(c))return;seen.add(c);c.r.forEach(go);order.push(c)})(root);order.reverse();
+  const ix=new Map(order.map((c,i)=>[c,i])),d=[];
+  for(const c of order)d.push(...c.body(),...c.r.map(x=>ix.get(x)));
+  return new Uint8Array([0xb5,0xee,0x9c,0x72,1,2,order.length,1,0,d.length>>8,d.length&255,0,...d])}
+function crc16(a){let c=0;for(const x of a){c^=x<<8;for(let i=0;i<8;i++)c=(c&0x8000?c<<1^0x1021:c<<1)&65535}return c}
+const b64=a=>{let s="";for(const x of a)s+=String.fromCharCode(x);return btoa(s)};
+function addrText(a,bounce){const r=new Uint8Array(36);r[0]=bounce?0x11:0x51;r[1]=a.wc&255;r.set(a.hash,2);const c=crc16(r.subarray(0,34));r[34]=c>>8;r[35]=c&255;return b64(r).replace(/\+/g,"-").replace(/\//g,"_")}
+function parseAddr(s){
+  s=s.replace(/\s/g,"");
+  if(/^(0|-1):[0-9a-fA-F]{64}$/.test(s)){const[w,h]=s.split(":");return{wc:+w,hash:unhex(h),bounce:true}}
+  if(!/^[A-Za-z0-9+/_-]{48}$/.test(s))throw Error("Это не адрес TON: нужно 48 знаков, обычно начинается с UQ или EQ");
+  const a=Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")),x=>x.charCodeAt(0));
+  if(crc16(a.subarray(0,34))!==(a[34]<<8|a[35]))throw Error("В адресе опечатка: контрольная сумма не сошлась");
+  if(a[0]&0x80)throw Error("Это адрес тестовой сети");
+  if(a[0]!==0x11&&a[0]!==0x51||a[1]!==0&&a[1]!==255)throw Error("Неизвестный вид адреса");
+  return{wc:a[1]===255?-1:0,hash:a.slice(2,34),bounce:a[0]===0x11}}
+function toNano(s){
+  s=s.trim().replace(",",".");if(!/^\d{1,9}(\.\d{1,9})?$/.test(s))throw Error("Сумма должна быть числом, например 0.5");
+  const[a,b=""]=s.split(".");const v=BigInt(a)*1000000000n+BigInt(b.padEnd(9,"0"));if(!v)throw Error("Сумма должна быть больше нуля");return v}
+function fromNano(v){v=BigInt(v);const f=(v%1000000000n).toString().padStart(9,"0").replace(/0+$/,"");return v/1000000000n+(f?"."+f:"")}
+function checkComment(s){
+  if(!/^[\x20-\x7eА-Яа-яЁё]*$/.test(s))throw Error("В комментарии только русские и латинские буквы, цифры и знаки: другое экран не покажет");
+  const b=enc.encode(s);if(b.length>120)throw Error("Комментарий длинный: до 120 латинских или 60 русских букв");return b}
+function stateInit(pub){
+  const data=new Cell().bit(1).num(0,32).num(WALLET_ID,32).bytes(pub).bit(0);
+  return new Cell().num(6,5).ref(parseBoc(unhex(W5_CODE))).ref(data)}
+function transferBody(t){ // без подписи
+  const m=new Cell().num(2,2).bit(t.bounce).num(0,3).addr(t.to).coins(t.amount).num(0,9).num(0,64).num(0,32).bit(0);
+  if(t.comment.length)m.bit(1).ref(new Cell().num(0,32).bytes(t.comment));else m.bit(0);
+  const act=new Cell().num(0x0ec3c86d,32).num(3,8).ref(new Cell()).ref(m);
+  return new Cell().num(0x7369676e,32).num(WALLET_ID,32).num(t.until,32).num(t.seqno,32).bit(1).ref(act).bit(0)}
+function external(self,pub,seqno,body){
+  const e=new Cell().num(2,2).num(0,2).addr(self).num(0,4);
+  if(seqno===0)e.bit(1).bit(1).ref(stateInit(pub));else e.bit(0);
+  return toBoc(e.bit(1).ref(body))}
+function signRequest(t){
+  const c=new Cell().num(2,8).num(t.seqno,32).num(t.until,32).num(t.amount,64).num(t.bounce?1:0,8).num(t.to.wc&255,8).bytes(t.to.hash).num(t.comment.length,8).bytes(t.comment);
+  return c.body().slice(2)}
+/*TON-END*/
+
+const $=id=>document.getElementById(id);
+const say=(id,t)=>{$(id).textContent=t||"";if(id==="top")$(id).hidden=!t};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+// ---------- Bluetooth ----------
+const SVC="7e5a0001-54c1-4e5d-9a5e-3c1f5e6b7a10",RX="7e5a0002-54c1-4e5d-9a5e-3c1f5e6b7a10",TX="7e5a0003-54c1-4e5d-9a5e-3c1f5e6b7a10";
+let dev,rx,wait=null,part=[],chain=Promise.resolve();
+function onNotify(e){
+  const v=new Uint8Array(e.target.value.buffer,e.target.value.byteOffset,e.target.value.byteLength);if(!v.length)return;
+  if(v[0]&1)part=[];part.push(...v.subarray(1));
+  if(v[0]&2&&wait&&part[0]===wait.op){const w=wait;wait=null;clearTimeout(w.t);w.ok({st:part[1],data:new Uint8Array(part.slice(2))})}}
+async function write(m){for(let o=0;o<m.length;o+=180){const l=Math.min(180,m.length-o),f=new Uint8Array(l+1);f[0]=(o?0:1)|(o+l===m.length?2:0);f.set(m.subarray(o,o+l),1);await rx.writeValueWithResponse(f)}}
+function rpc(msg,ms=8000){
+  const run=async()=>{
+    if(!rx)throw Error("Устройство отключено");
+    const p=new Promise((ok,no)=>{wait={op:msg[0],ok,no,t:setTimeout(()=>{wait=null;no(Error("Устройство не ответило. Выйди на нём в главное меню и повтори"))},ms)}});
+    p.catch(()=>{});
+    try{await write(msg)}catch(e){if(wait){clearTimeout(wait.t);wait=null}throw e}
+    return p};
+  const r=chain.then(run);chain=r.catch(()=>{});return r}
+function lost(){rx=null;if(wait){clearTimeout(wait.t);wait.no(Error("Связь пропала: устройство заблокировалось или далеко"));wait=null}
+  $("app").hidden=true;$("lock").hidden=true;$("start").hidden=false;$("connect").disabled=false;say("startErr","Устройство отключено. Введи PIN и подключись снова.")}
+let me=null;
+async function connect(){
+  say("startErr");
+  if(!navigator.bluetooth){say("startErr","Этот браузер не умеет Bluetooth. Открой страницу в Chrome на Android.");return}
+  $("connect").disabled=true;
+  try{
+    dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]}]});
+    dev.removeEventListener("gattserverdisconnected",lost);dev.addEventListener("gattserverdisconnected",lost);
+    say("startErr","Подключаюсь… Если телефон спросит код, он на экране устройства.");
+    const g=await dev.gatt.connect(),s=await g.getPrimaryService(SVC);
+    const tx=await s.getCharacteristic(TX);rx=await s.getCharacteristic(RX);
+    tx.addEventListener("characteristicvaluechanged",onNotify);await tx.startNotifications();
+    let r,end=Date.now()+60000;   // ждём, пока введут код
+    for(;;){try{r=await rpc(new Uint8Array([1]),4000);break}catch(e){if(!dev.gatt.connected||Date.now()>end)throw e;await sleep(1000)}}
+    const i=JSON.parse(new TextDecoder().decode(r.data)),pub=unhex(i.pub);
+    const self={wc:0,hash:(await stateInit(pub).hash()).h};
+    if(addrText(self,false)!==i.addr)throw Error("Адрес устройства не сошёлся с ключом. Не пользуйся им, перепрошей плату");
+    me={pub,self,addr:i.addr};
+    $("title").textContent=i.name;$("addr").textContent=i.addr;$("backup").hidden=i.backup;
+    $("name").value=i.name;$("bright").value=i.bright;$("alock").value=$("alockV").textContent=i.alock;
+    say("startErr");$("start").hidden=true;$("app").hidden=false;$("lock").hidden=false;toForm();load();
+  }catch(e){
+    const m=e.name==="NotFoundError"?"":(e.message||"Не вышло подключиться");
+    if(dev&&dev.gatt.connected)dev.gatt.disconnect();
+    rx=null;await sleep(300);say("startErr",m);$("connect").disabled=false}}
+
+// ---------- сеть TON ----------
+let netQ=Promise.resolve(),netAt=0;
+function api(path,body){ // без ключа toncenter пускает примерно 1 запрос в секунду
+  const run=async()=>{for(let i=0;;i++){
+    const d=netAt+1200-Date.now();if(d>0)await sleep(d);netAt=Date.now();
+    let r,j;try{r=await fetch("https://toncenter.com/api/v2/"+path,body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{});j=await r.json()}catch(e){if(i<2)continue;throw Error("Сеть TON не отвечает. Проверь интернет")}
+    if(r.status===429&&i<4)continue;
+    if(!j.ok)throw Error("Ошибка сети TON: "+(j.error||j.result||r.status));return j.result}};
+  const p=netQ.then(run);netQ=p.catch(()=>{});return p}
+const info=a=>api("getAddressInformation?address="+encodeURIComponent(a));
+async function getSeqno(st){
+  if(st!=="active")return 0;
+  const r=await api("runGetMethod",{address:me.addr,method:"seqno",stack:[]});
+  if(r.exit_code!==0)throw Error("Не удалось узнать номер операции");return Number(BigInt(r.stack[0][1]))}
+let state=null;
+async function load(){
+  try{
+    const r=await info(me.addr);state={bal:BigInt(r.balance)<0n?0n:BigInt(r.balance),st:r.state};
+    $("bal").textContent=fromNano(state.bal)+" TON";say("top");
+    const h=await api("getTransactions?limit=15&address="+encodeURIComponent(me.addr));history_(h);
+  }catch(e){if(!state)$("bal").textContent="—";say("top",e.message)}}
+function history_(list){
+  const ul=$("hist");ul.textContent="";
+  const add=(who,when,sum,com)=>{const li=document.createElement("li"),a=document.createElement("div"),b=document.createElement("div"),w=document.createElement("div"),d=document.createElement("div");
+    w.className="mono";w.textContent=who;d.className="mut";d.textContent=when+(com?", "+com:"");d.style.overflowWrap="anywhere";a.append(w,d);b.textContent=sum;li.append(a,b);ul.append(li)};
+  const sh=a=>a?a.slice(0,6)+"…"+a.slice(-6):"";
+  for(const t of list){const when=new Date(t.utime*1000).toLocaleString("ru",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
+    for(const o of t.out_msgs||[])add("Кому "+sh(o.destination),when,"−"+fromNano(o.value||0),(o.message||"").slice(0,120));
+    if(t.in_msg&&t.in_msg.source&&t.in_msg.value!=="0")add("От "+sh(t.in_msg.source),when,"+"+fromNano(t.in_msg.value),(t.in_msg.message||"").slice(0,120))}
+  if(!ul.children.length){const li=document.createElement("li");li.className="mut";li.textContent="Операций пока нет";ul.append(li)}}
+
+// ---------- отправка ----------
+let draft=null,busy=false;
+function toForm(){$("check").hidden=true;$("sendBox").hidden=false;draft=null}
+$("form").onsubmit=async e=>{
+  e.preventDefault();if(busy)return;say("formErr");busy=true;$("go").disabled=true;$("go").textContent="Проверяю…";
+  try{
+    const to=parseAddr($("to").value),amount=toNano($("amt").value),comment=checkComment($("com").value);
+    const mine=await info(me.addr);const bal=BigInt(mine.balance);
+    if(amount+10000000n>bal)throw Error("Не хватает: на балансе "+fromNano(bal<0n?0n:bal)+" TON, и ещё нужно около 0.01 на комиссию");
+    const seqno=await getSeqno(mine.state);
+    let bounce=to.bounce,note="";
+    if(bounce){const r=await info(addrText(to,true));if(r.state!=="active"){bounce=false;note="Этот кошелёк ещё не активирован, поэтому адрес показан в виде UQ. Начало и конец отличаются от введённого, середина та же."}}
+    draft={to,amount,comment,seqno,bounce};
+    const a=addrText(to,bounce);$("cAmt").textContent=fromNano(amount)+" TON";$("cA1").textContent=a.slice(0,24);$("cA2").textContent=a.slice(24);
+    $("cCom").textContent=$("com").value;$("cComBox").hidden=!comment.length;$("cNote").textContent=note;$("cNote").hidden=!note;
+    say("checkErr");$("checkTitle").textContent="Сверь с экраном устройства";$("checkText").textContent="На устройстве должно быть ровно это. Адрес сверяй с тем, что тебе дал получатель.";
+    $("ask").hidden=false;$("ask").disabled=false;$("ask").textContent="Отправить на устройство";$("back").disabled=false;$("back").textContent="Назад";
+    $("sendBox").hidden=true;$("check").hidden=false;$("check").scrollIntoView({block:"start"});
+  }catch(x){say("formErr",x.message)}
+  busy=false;$("go").disabled=false;$("go").textContent="Продолжить"};
+$("back").onclick=()=>{if(!busy)toForm()};
+$("ask").onclick=async()=>{
+  if(busy||!draft)return;busy=true;say("checkErr");$("ask").disabled=$("back").disabled=true;$("ask").textContent="Жду подтверждения…";
+  try{
+    const t={...draft,until:Math.floor(Date.now()/1000)+600};
+    const r=await rpc(signRequest(t),590000);
+    if(r.st===1)throw Error("Ты отклонил перевод на устройстве");
+    if(r.st!==0||r.data.length!==64)throw Error("Устройство не приняло этот перевод");
+    $("ask").textContent="Отправляю в сеть…";
+    const boc=external(me.self,me.pub,t.seqno,transferBody(t).bytes(r.data));
+    await api("sendBoc",{boc:b64(boc)});
+    $("ask").hidden=true;$("checkTitle").textContent="Отправлено, жду сеть";$("checkText").textContent="Обычно это до минуты. Не отправляй второй раз.";
+    let ok=false;for(let i=0;i<30&&!ok;i++){await sleep(2500);try{const m=await info(me.addr);ok=await getSeqno(m.state)>t.seqno}catch(e){}}
+    $("checkTitle").textContent=ok?"Перевод прошёл":"Сеть пока молчит";$("checkText").textContent=ok?"Он появится в истории ниже.":"Перевод ещё может пройти в течение 10 минут. Проверь историю, прежде чем повторять.";
+    if(ok){$("form").reset()}draft=null;load();
+  }catch(x){say("checkErr",x.message);$("ask").textContent="Попробовать ещё раз";$("ask").disabled=!draft}
+  $("back").disabled=false;if(!draft)$("back").textContent="Готово";busy=false};
+
+// ---------- устройство ----------
+$("connect").onclick=connect;$("refresh").onclick=load;
+$("copy").onclick=async()=>{try{await navigator.clipboard.writeText(me.addr);$("copy").textContent="Скопировано"}catch(e){$("copy").textContent="Не вышло"}setTimeout(()=>$("copy").textContent="Скопировать",1500)};
+$("show").onclick=()=>rpc(new Uint8Array([6])).then(()=>say("top"),e=>say("top",e.message));
+$("lock").onclick=()=>rpc(new Uint8Array([5]),3000).catch(()=>{});
+$("alock").oninput=()=>$("alockV").textContent=$("alock").value;
+$("save").onclick=async()=>{
+  say("saveMsg","Сохраняю…");
+  try{const n=$("name").value.trim();checkComment(n);const b=enc.encode(n);if(!b.length||b.length>32||/["\\]/.test(n))throw Error("Название: от 1 до 16 букв, без кавычек");
+    const r=await rpc(new Uint8Array([3,...b])),q=await rpc(new Uint8Array([4,+$("bright").value,+$("alock").value]));
+    if(r.st||q.st)throw Error("Устройство не приняло настройки");$("title").textContent=n;say("saveMsg","Сохранено на устройстве")}
+  catch(e){say("saveMsg",e.message)}};
+</script>
+</body>
+</html>
